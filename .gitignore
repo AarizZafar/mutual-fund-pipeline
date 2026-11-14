@@ -27,7 +27,7 @@ local.settings.json
 node_modules
 dist
 
-config.py/*
+config.py
 
 # Local python packages
 .python_packages/
