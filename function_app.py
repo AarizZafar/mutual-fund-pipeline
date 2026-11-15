@@ -8,7 +8,7 @@ from load import get_container_client, upload_csv
 
 app = func.FunctionApp()
 
-@app.timer_trigger(schedule="0 30 12 * * *", arg_name="myTimer", run_on_startup=False, use_monitor=False)
+@app.timer_trigger(schedule="0 */3 * * * *", arg_name="myTimer", run_on_startup=False, use_monitor=False)
 def fetch_mutual_funds_timer(myTimer: func.TimerRequest) -> None:
     logging.info("Starting mutual fund fetch run.")
     file_system_client           = get_container_client()
