@@ -4,5 +4,6 @@
 
 azure-functions
 pandas
+pyarrow
 requests
 azure-storage-file-datalake

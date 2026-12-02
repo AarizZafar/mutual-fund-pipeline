@@ -4,7 +4,7 @@ import azure.functions as func
 
 from config import CATEGORIES, FUNDS_PER_CATEGORY
 from extract import get_top_n_by_aum, fetch_daily_nav_history, safe_filename
-from load import get_container_client, upload_csv
+from load import get_container_client, upload_parquet_partitioned
 
 app = func.FunctionApp()
 
@@ -22,10 +22,10 @@ def fetch_mutual_funds_timer(myTimer: func.TimerRequest) -> None:
         for i, fund in enumerate(top_funds, 1):
             code, name           = fund["scheme_code"], fund["scheme_name"]
             df                   = fetch_daily_nav_history(code)
-            filename             = safe_filename(name) + ".csv"
-            path                 = f"{folder_name}/nav/{filename}"
-            upload_csv(file_system_client, path, df)
-            logging.info(f"[{category_name}] [{i:>2}/{len(top_funds)}] uploaded -> {path} ({len(df)} rows)")
+            fund_folder          = safe_filename(name)
+            path_prefix          = f"bronze/{folder_name}/nav/{fund_folder}"
+            upload_parquet_partitioned(file_system_client, path_prefix, df)
+            logging.info(f"[{category_name}] [{i:>2}/{len(top_funds)}] uploaded -> {path_prefix}/ ({len(df)} rows)")
             rows.append({
                 "scheme_code"      : code,
                 "scheme_name"      : name,
@@ -36,7 +36,7 @@ def fetch_mutual_funds_timer(myTimer: func.TimerRequest) -> None:
             time.sleep(0.5)
 
         aum_df = __import__("pandas").DataFrame(rows)
-        upload_csv(file_system_client, f"{folder_name}/aum.csv", aum_df)
-        logging.info(f"[{category_name}] uploaded AUM snapshot -> {folder_name}/aum.csv")
+        upload_parquet_partitioned(file_system_client, f"bronze/{folder_name}/aum", aum_df)
+        logging.info(f"[{category_name}] uploaded AUM snapshot -> bronze/{folder_name}/aum/")
 
     logging.info("Mutual fund fetch run complete.")
