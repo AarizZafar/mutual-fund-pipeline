@@ -46,7 +46,8 @@ def read_and_tag_nav(spark, nav_path: str, start_date: str, target_category: str
 def compute_rolling_returns(tagged_df: DataFrame, windows: list) -> pd.DataFrame:
     """
         Returns a pandas DataFrame with one row per fund, and both
-        {window}_year_cagr and {window}_year_absolute_return columns per window.
+        {window}_year_rolling_avg_cagr and {window}_year_rolling_avg_absolute_return
+        columns per window.
     """
     year_window = (
         Window.partitionBy("fund_name", year_fn("date"))
@@ -89,10 +90,10 @@ def compute_rolling_returns(tagged_df: DataFrame, windows: list) -> pd.DataFrame
                 cagr_returns.append(((end_val / start_val) ** (1 / window) - 1) * 100)
                 absolute_returns.append(((end_val - start_val) / start_val) * 100)
 
-            row[f"{window}_year_cagr"] = (
+            row[f"{window}_year_rolling_avg_cagr"] = (
                 round(sum(cagr_returns) / len(cagr_returns), 2) if cagr_returns else None
             )
-            row[f"{window}_year_absolute_return"] = (
+            row[f"{window}_year_rolling_avg_absolute_return"] = (
                 round(sum(absolute_returns) / len(absolute_returns), 2) if absolute_returns else None
             )
 
@@ -101,22 +102,22 @@ def compute_rolling_returns(tagged_df: DataFrame, windows: list) -> pd.DataFrame
     return pd.DataFrame(rolling_records)
 
 
-def print_ranked_rolling_returns(rolling_year_df: pd.DataFrame, windows: list, category_label: str) -> None:
+def print_ranked_rolling_returns(rolling_year_df: pd.DataFrame, windows: list, category_label: str, print_rows: int) -> None:
     """Prints one ranked table per rolling window, best fund first."""
     for window in windows:
-        cagr_col = f"{window}_year_cagr"
-        abs_col  = f"{window}_year_absolute_return"
+        cagr_col = f"{window}_year_rolling_avg_cagr"
+        abs_col  = f"{window}_year_rolling_avg_absolute_return"
 
         ranked = (
             rolling_year_df
             .dropna(subset=[cagr_col])
-            .sort_values(cagr_col, ascending=False)
+            .sort_values(abs_col, ascending=False)
             .reset_index(drop=True)
         )
         ranked.insert(0, "rank", ranked.index + 1)
 
         print(f"\n=== {category_label} funds ranked by {window}-Year Rolling Return ===")
-        display(ranked[["rank", "fund_name", cagr_col, abs_col]])
+        display(ranked[["rank", "fund_name", cagr_col, abs_col]].head(print_rows))
 
 
 # ============================================================
@@ -187,16 +188,19 @@ def compute_beta(returns_df: DataFrame, benchmark_returns_df: DataFrame) -> Data
         .select("date", "fund_name", "daily_return", "benchmark_return_frac")
     )
 
-    return (
+    beta_df = (
         fund_benchmark_df
         .groupBy("fund_name")
         .agg(
             covar_samp("daily_return", "benchmark_return_frac").alias("covariance"),
             var_samp("benchmark_return_frac").alias("benchmark_variance"),
         )
-        .withColumn("beta", col("covariance") / col("benchmark_variance"))
-        .orderBy(col("beta").desc())
+        .withColumn("beta", spark_round(col("covariance") / col("benchmark_variance"), 2))
+        .withColumn("rank", row_number().over(Window.orderBy(col("beta").desc())))
+        .select("rank", "fund_name", "beta")
     )
+
+    return beta_df
 
 
 # ============================================================
@@ -209,21 +213,36 @@ def read_and_tag_aum(spark, aum_path: str, target_category: str) -> DataFrame:
         aum_raw_df
         .withColumn("category", regexp_extract(col("_metadata.file_path"), r"/([^/]+)/aum/", 1))
         .filter(col("category") == target_category)
-        .select("scheme_code", "scheme_name", "fund_house", "aum_cr", "expense_ratio")
+        .select(
+            col("scheme_name").alias("fund_name"),
+            "aum_cr",
+            "expense_ratio",
+        )
+        .orderBy(col("aum_cr").desc())
     )
 
 
 # ============================================================
-# Shared ranking helper (used for Sharpe, Beta, AUM, TER)
+# Stage 9 - Benchmark Rolling Returns (generic - works for any index)
 # ============================================================
-def rank_by(df: DataFrame, order_col: str, ascending: bool = False, round_col: str = None) -> DataFrame:
-    """Adds a 'rank' column based on order_col, optionally rounding it to 2 decimals."""
-    order_expr   = col(order_col).asc() if ascending else col(order_col).desc()
-    rank_window  = Window.orderBy(order_expr)
+def compute_benchmark_rolling_returns(spark, benchmark_path: str, windows: list, trading_days_per_year: int, benchmark_label: str) -> pd.DataFrame:
+    benchmark_pd = (
+        spark.read.format("delta").load(benchmark_path)
+        .select("date", "close")
+        .orderBy("date")
+        .toPandas()
+    )
 
-    ranked_df = df.withColumn("rank", row_number().over(rank_window))
+    results = {"benchmark_name": benchmark_label}
 
-    if round_col:
-        ranked_df = ranked_df.withColumn(round_col, spark_round(col(round_col), 2))
+    for window in windows:
+        shift_days = window * trading_days_per_year
+        shifted_close = benchmark_pd["close"].shift(shift_days)
 
-    return ranked_df.select("rank", *df.columns)
+        abs_return = (benchmark_pd["close"] - shifted_close) / shifted_close * 100
+        cagr = ((benchmark_pd["close"] / shifted_close) ** (1 / window) - 1) * 100
+
+        results[f"{window}_year_rolling_avg_cagr"] = round(cagr.mean(), 2)
+        results[f"{window}_year_rolling_avg_absolute_return"] = round(abs_return.mean(), 2)
+
+    return pd.DataFrame([results])
